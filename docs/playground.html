@@ -1104,6 +1104,44 @@
       color: var(--pg-fg);
     }
 
+    /* Folding printed tables (outputToHtml) */
+    #output .fold-head {
+      position: relative;
+      cursor: pointer;
+    }
+
+    #output .fold-head::before {
+      content: "▸";
+      position: absolute;
+      left: -1.1em;
+      color: var(--pg-muted, currentColor);
+      opacity: .7;
+    }
+
+    #output .fold.open > .fold-head::before {
+      content: "▾";
+    }
+
+    #output .fold-head:hover::before,
+    #output .fold-head:focus-visible::before {
+      opacity: 1;
+    }
+
+    #output .fold-head:focus-visible {
+      outline: 1px solid var(--pg-hover);
+    }
+
+    #output .fold-summary {
+      cursor: pointer;
+      opacity: .65;
+      user-select: none;
+    }
+
+    #output .fold.open > .fold-summary,
+    #output .fold:not(.open) > .fold-body {
+      display: none;
+    }
+
     #output::-webkit-scrollbar {
       width: 6px;
     }
@@ -3583,6 +3621,8 @@ declare myGlobal: MyClass'></textarea>
     onEditors("change", () => {
       clearTimeout(saveTimer);
       saveTimer = setTimeout(saveWorkspace, 1000);
+      // The visitor's own edits make this their workspace again (see loadSourceFromQuery's backup).
+      try { localStorage.removeItem("luau_workspace_from_source"); } catch {}
       refreshToolView();
     });
 
@@ -5481,14 +5521,75 @@ declare myGlobal: MyClass'></textarea>
     });
     const statusEl = document.getElementById("status");
     const sourceNotice = document.getElementById("sourceNotice");
+    // A run with modules (the playground's own, or the bot's "--module:" code blocks) is main with
+    // the module bootstrap on its first code line and every file in a trailing --[[@...]] input,
+    // as injectModuleBootstrap and appendModuleInput build it. Returns { main, modules } or null.
+    function splitModuleSource(code) {
+      const BOOTSTRAP_START = "local __playground_entry_results, __playground_entry_running, __playground_entry_module = nil, true, ";
+      const ENTRY_START = " local function __playground_entry(...)";
+      // The file list escapes every "]", so it starts at the first "\n--[[@" after the last "]"
+      // before the closing "]]" (a module line starting with --[[@ sits inside the list). Found
+      // with plain searches: a regex over the whole source would be quadratic.
+      const body = code.trimEnd();
+      if (!body.endsWith("]]")) return null;
+      const lastBracket = body.lastIndexOf("]", body.length - 3);
+      const trailerAt = code.indexOf("\n--[[@", lastBracket + 1);
+      const tail = trailerAt < 0 ? null : code.slice(trailerAt + 6).match(/^([^\]]*)\]\]\s*$/);
+      if (!tail) return null;
+      const trailer = { index: trailerAt, input: tail[1] };
+      // The bootstrap is main's, before the trailer; module code in the trailer may contain its text.
+      if (!code.slice(0, trailerAt).includes(BOOTSTRAP_START)) return null;
+      const input = trailer.input.replace(/%([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+      const files = [];
+      for (const line of input.split("\n")) {
+        // The cheap checks first: the marker regex backtracks on long lines that aren't markers.
+        const clean = line.replace(/\r$/, "");
+        const name = clean.startsWith("--==<<") && clean.trimEnd().endsWith(">>==--") ? MODULE_MARKER_LINE.exec(clean)?.[1] : null;
+        if (name) files.push({ name, lines: [] });
+        else files.at(-1)?.lines.push(line);
+      }
+      if (!files.length) return null;
+      const [entry, ...rest] = files.map(file => ({ name: file.name, code: file.lines.join("\n").trimEnd() }));
+      const lines = code.slice(0, trailer.index).split("\n");
+      const at = lines.findIndex(line => line.includes(BOOTSTRAP_START));
+      let main;
+      if (lines[at].endsWith(" return require(script)")) {
+        main = entry.code; // a class or export entry runs from the file list
+      } else {
+        const start = lines[at].indexOf(ENTRY_START);
+        if (start < 0 || !/^end; __playground_entry_results = /.test(lines.at(-1))) return null;
+        lines[at] = lines[at].slice(start + ENTRY_START.length).replace(/^ /, "");
+        main = lines.slice(0, -1).join("\n");
+      }
+      return { main, modules: rest };
+    }
+
     async function loadSourceFromQuery() {
       if (sourceId === null) return;
       try {
         const response = await fetch(`${SERVER}/raw/${encodeURIComponent(sourceId)}`);
         if (!response.ok) throw new Error("Source request failed");
         const code = await response.text();
-        // Replace only main; the saved modules stay.
-        restoreWorkspace({ c: code, files: snapshotWorkspace().files.slice(1), active: MAIN_FILE });
+        const split = splitModuleSource(code);
+        if (split) {
+          // The run's modules replace the saved ones, which Ctrl+Z brings back this session; a copy
+          // also stays in localStorage, so they aren't lost to a reload.
+          const previous = captureWorkspaceState();
+          // Kept only when it isn't itself a workspace an earlier link opened, so a second link
+          // doesn't replace the visitor's own modules with the first link's.
+          try {
+            if (localStorage.getItem("luau_workspace_from_source") !== "1") {
+              localStorage.setItem("luau_workspace_before_source", JSON.stringify(previous.workspace));
+            }
+          } catch {}
+          restoreWorkspace({ files: [{ name: MAIN_FILE, code: split.main }, ...split.modules], active: MAIN_FILE });
+          // Marked after restoring, since loading the files may itself count as an edit.
+          try { localStorage.setItem("luau_workspace_from_source", "1"); } catch {}
+          offerWorkspaceUndo("Opened a script with modules.", previous);
+        } else {
+          // Replace only main; the saved modules stay.
+          restoreWorkspace({ c: code, files: snapshotWorkspace().files.slice(1), active: MAIN_FILE });
+        }
         const sourceStatus = response.headers.get("X-Source-Status");
         if (sourceStatus === "expired" || sourceStatus === "unknown") {
           sourceNotice.textContent = sourceStatus === "expired"
@@ -5568,8 +5669,99 @@ declare myGlobal: MyClass'></textarea>
       if (pinned) results.scrollTop = results.scrollHeight;
     }
     function setOutput(text) {
-      keepOutputPinned(() => { outputEl.innerHTML = ansiToHtml(text); });
+      keepOutputPinned(() => { outputEl.innerHTML = outputToHtml(text); });
     }
+
+    // Printed tables arrive as indented "{ ... }" blocks (the bot's tableToString). Like Roblox's
+    // output, any table of a few lines can be folded, and big ones start folded so a long dump
+    // doesn't bury the rest of the output.
+    const FOLD_MIN_LINES = 3; // inner lines a block needs to get a toggle
+    const FOLD_OPEN_MAX = 20; // blocks longer than this start folded
+    // What the visitor opened or closed in the run being streamed, by header line, so the next
+    // output update (which redraws everything) keeps it.
+    const outputFolds = new Map();
+    function outputToHtml(text) {
+      const lines = text.split("\n");
+      const plain = lines.map(line => line.replace(/\x1b?\[[\d;]*m/g, ""));
+      const indentOf = line => line.length - line.trimStart().length;
+      // One pass with a stack: a block opens on a line ending in "{" and closes on the first line
+      // at its own indent that is only "}". It counts as a printed table only in tableToString's
+      // exact shape: every line inside is "[key] = ..." two spaces deeper (or a nested table that
+      // is itself one), so text, JSON or code that happens to use braces never folds.
+      const ENTRY = /^\s*\[.*\] = /;
+      const blocks = new Map(); // header line -> { close, entries }
+      const stack = [];
+      // A block left without its "}" isn't a table, and neither is anything holding it.
+      const dropUnclosed = () => {
+        stack.pop();
+        if (stack.length) stack[stack.length - 1].valid = false;
+      };
+      for (let j = 0; j < lines.length; j++) {
+        const line = plain[j];
+        if (!line.trim()) { stack.length = 0; continue; }
+        const indent = indentOf(line);
+        while (stack.length && stack[stack.length - 1].indent > indent) dropUnclosed();
+        const top = stack[stack.length - 1];
+        if (top && top.indent === indent && /^\s*\}\s*$/.test(line)) {
+          stack.pop();
+          if (top.valid) blocks.set(top.line, { close: j, entries: top.entries });
+          else if (stack.length) stack[stack.length - 1].valid = false;
+          continue;
+        }
+        while (stack.length && stack[stack.length - 1].indent >= indent) dropUnclosed();
+        const parent = stack[stack.length - 1];
+        if (parent) {
+          if (indent === parent.indent + 2 && ENTRY.test(line)) parent.entries++;
+          else parent.valid = false;
+        }
+        if (/\{\s*$/.test(line)) stack.push({ line: j, indent, entries: 0, valid: true });
+      }
+
+      let out = "";
+      const closers = []; // close lines of the folds now open in the HTML
+      for (let i = 0; i < lines.length; i++) {
+        const html = ansiToHtml(lines[i]);
+        const block = blocks.get(i);
+        if (block && block.close - i - 1 >= FOLD_MIN_LINES) {
+          const size = block.close - i - 1;
+          const saved = outputFolds.get(i);
+          const open = saved ?? size <= FOLD_OPEN_MAX;
+          const [, lead, rest] = html.match(/^( *)([\s\S]*)$/);
+          const what = block.entries ? `${block.entries} ${block.entries === 1 ? "entry" : "entries"}` : `${size} lines`;
+          out += `<span class="fold${open ? " open" : ""}" data-fold="${i}">${lead}`
+            + `<span class="fold-head" role="button" tabindex="0" aria-expanded="${open}">${rest}</span>`
+            + `<span class="fold-summary" aria-hidden="true"> … ${what} }</span><span class="fold-body">\n`;
+          closers.push(block.close);
+          continue;
+        }
+        out += html;
+        while (closers.length && closers[closers.length - 1] === i) {
+          out += "</span></span>";
+          closers.pop();
+        }
+        if (i < lines.length - 1) out += "\n";
+      }
+      return out;
+    }
+    function toggleOutputFold(head) {
+      const fold = head.parentElement;
+      const open = fold.classList.toggle("open");
+      head.setAttribute("aria-expanded", String(open));
+      outputFolds.set(Number(fold.dataset.fold), open);
+    }
+    outputEl.addEventListener("click", e => {
+      const target = e.target.closest(".fold-head, .fold-summary");
+      if (!target || !outputEl.contains(target)) return;
+      // Selecting text in a header shouldn't fold it.
+      if (String(getSelection()).length) return;
+      toggleOutputFold(target.parentElement.querySelector(":scope > .fold-head"));
+    });
+    outputEl.addEventListener("keydown", e => {
+      if ((e.key === "Enter" || e.key === " ") && e.target.classList?.contains("fold-head")) {
+        e.preventDefault();
+        toggleOutputFold(e.target);
+      }
+    });
     function setRunning(running) {
       if (running) outputEl.dataset.ran = "";
       runBtn.style.display = running ? "none" : "inline-flex";
@@ -6277,6 +6469,7 @@ local require = imports.require;
       _pendingFiles = [];
 
       outputEl.innerHTML = "";
+      outputFolds.clear();
       filesEl.innerHTML = "";
       resetScreen();
       setStatus(moduleInput ? "Starting modules on server…" : "Starting…");
