@@ -53,6 +53,27 @@ Here are the valid application commands that you can use with the bot:
     print('after')
     ```
 
+???+ info "Modules"
+    When running a message with `compile` or `compileWOption`, a code block whose first line is `--module: name` becomes a module that the rest of the code can `require("name")`. Code blocks without that line make up the main script, as before.
+
+    ```luau
+    local greet = require("greet")
+    print(greet("world"))
+    ```
+
+    ```luau
+    --module: greet
+    return function(name)
+        return `Hello {name}!`
+    end
+    ```
+
+    - Names use letters, digits, `_` and `-`; spaces, capitals and a `.luau` ending in the header are fine (`-- Module: greet.luau`).
+    - Extra `.luau` or `.lua` attachments after the first become modules named after the file.
+    - Modules run when first required, and `export` and cyclic requires work like in the [playground](playground.md). `require("main")` returns the main script's results.
+    - If every block is named, the first one runs as the main script.
+    - The other commands (`bytecode`, `analyze`, `ast`, `format`) use the main script only.
+
 !!! info
     `compile` will also truncate the output to reduce spam.
 
