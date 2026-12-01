@@ -17,6 +17,34 @@ Creates a new Image object by decoding the provided PNG data string. You can als
 ### `fromAsset(id:number|string, size:number?): Image`
 Downloads a Roblox image asset (`123`, `"rbxassetid://123"` or a `roblox.com/asset/?id=` link) and returns it as an Image. `size` resizes it to fit within `size` pixels (max 1024).
 
+### `latex(source:string, options:{}?): Image`
+Renders LaTeX math into an Image with MathJax. It supports `amsmath`, matrices, `cases`, `\text`, `\color`, `mhchem` (`\ce{H2O}`) and simple `tabular` (no `\multicolumn`), but not whole documents, TikZ, or `\href`/`\style`/`\class`. A mistake in the LaTeX errors with its message, like `Undefined control sequence \foo`.
+
+### `graph(dot:string, options:{}?): Image`
+Draws a [Graphviz](https://graphviz.org/doc/info/lang.html) DOT graph, like `digraph { a -> b -> c }`.
+
+### `table(source:string|{{any}}, options:{}?): Image`
+Draws a table from Markdown (`| a | b |` with a `|---|` line; `:--`, `:-:` and `--:` set the alignment) or from a list of rows. Up to 100 rows and 20 columns.
+
+`latex`, `graph` and `table` share these options, and the image is transparent unless you set `background`:
+
+- `size`: the LaTeX font size in px (default `32`); for graphs and tables, `32` is the normal size.
+- `color`: the ink, a `Color3` or `"#rrggbb"` (default black).
+- `background`: a `Color3`, `"#rrggbb"` or `"transparent"` (the default).
+- `padding`: space around the image in px (default `8`).
+- `display`: LaTeX only, `false` for inline style.
+- `engine`: graphs only, the Graphviz layout: `dot` (default), `neato`, `fdp`, `sfdp`, `circo`, `twopi`, `osage` or `patchwork`.
+- `header`: tables only, a bold, shaded first row (on for Markdown with a `|---|` line).
+
+A run can render at most 30 images. They come from the bot's `/render` endpoint, which is also open to anyone: see the [API reference](https://api.rluwa.com/docs).
+
+```luau
+local eq = Image.latex([[\int_0^1 x^2\,dx = \frac{1}{3}]], { size = 48, color = Color3.new(1, 1, 1) })
+local flow = Image.graph("digraph { rankdir=LR; start -> run -> done }")
+local scores = Image.table({ { "Name", "Score" }, { "Alice", 1200 }, { "Bob", 950 } }, { header = true })
+io.writefile(Image.toPng(eq), "eq.png")
+```
+
 ### `fromInstance(root:Instance, options:{}?): Image`
 Renders Roblox instances into an Image.
 

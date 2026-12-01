@@ -284,6 +284,19 @@ type ImageLib = {
     toPng: (image: Image, outputLogs: boolean?) -> string,
     toGif: (frames: { Image }, frameDelays: { number }, options: GifOptions?, outputLogs: boolean?) -> string,
     plotFunction: (func: (...number) -> ...any, options: PlotOptions?) -> Image,
+    latex: (source: string, options: RenderOptions?) -> Image,
+    graph: (dot: string, options: RenderOptions?) -> Image,
+    table: (source: string | { { any } }, options: RenderOptions?) -> Image,
+}
+-- Options for Image.latex / Image.graph / Image.table (rendered by the bot, see https://api.rluwa.com/docs).
+type RenderOptions = {
+    size: number?, -- LaTeX font size in px (default 32); for graphs and tables, 32 is 1x
+    color: (Color3 | string)?, -- ink colour, default black
+    background: (Color3 | string)?, -- default "transparent"
+    padding: number?, -- px around the image, default 8
+    display: boolean?, -- LaTeX only: display style (default true)
+    engine: ("dot" | "neato" | "fdp" | "sfdp" | "circo" | "twopi" | "osage" | "patchwork")?, -- graphs only
+    header: boolean?, -- tables only: bold, shaded first row
 }
 declare Image: ImageLib
 
