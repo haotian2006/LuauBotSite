@@ -2429,8 +2429,18 @@ declare myGlobal: MyClass'></textarea>
     const DELETE_INPUT = /^delete(Content|Word|SoftLine|HardLine)/;
     // "delete" rather than "+delete", which would also take a ")" after a selected lone "(".
     const deleteSelection = cm => cm.replaceSelection("", "start", "delete");
+    // Android keyboards paste from their clipboard bar as typed text, not a paste event. The browser
+    // then splits a multi-line insert into paragraphs one at a time, which slows down with every
+    // line until a long paste freezes the page, so CodeMirror inserts it like a paste instead.
+    const TEXT_INPUT = /^insert(Text|ReplacementText|FromPaste)$/;
     editor.getInputField().addEventListener("beforeinput", event => {
       syncSelectionFromDom();
+      const text = event.data ?? event.dataTransfer?.getData("text/plain");
+      if (event.cancelable && TEXT_INPUT.test(event.inputType) && text && text !== "\n" && text.includes("\n")) {
+        event.preventDefault();
+        editor.replaceSelection(text.replace(/\r\n?/g, "\n"), "end", "paste");
+        return;
+      }
       if (!event.cancelable || !DELETE_INPUT.test(event.inputType) || !editor.somethingSelected()) return;
       event.preventDefault();
       deleteSelection(editor);
