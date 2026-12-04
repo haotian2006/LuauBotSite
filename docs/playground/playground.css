@@ -502,3 +502,13 @@ html.pg-compact #compactBtn .compact-expand { display: inline; }
   .find-bar { right: 6px; width: calc(100% - 12px); }
   .find-count { min-width: 0; }
 }
+/* A selection handle dropped on the line numbers makes CodeMirror fake a Backspace on Android. */
+.CodeMirror-gutter-wrapper { -webkit-user-select: none; user-select: none; }
+@media (pointer: coarse) {
+  .bytecode-options input[type="text"] { font-size: 16px; }
+}
+/* Landscape phones: stacked panes leave the editor about 3 lines and push the key bar off-screen. */
+@media (pointer: coarse) and (max-height: 500px) and (orientation: landscape) {
+  .main { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-rows: minmax(0, 1fr); grid-template-areas: "editor console"; overflow: hidden; }
+  .console-pane { border-top: 0; border-left: 1px solid var(--pg-border); }
+}

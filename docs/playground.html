@@ -1305,7 +1305,7 @@
       }
     }
   </style>
-  <link rel="stylesheet" href="playground/playground.css?v=20261120d">
+  <link rel="stylesheet" href="playground/playground.css?v=20261204a">
 </head>
 
 <body>
@@ -2293,6 +2293,29 @@ declare myGlobal: MyClass'></textarea>
       applyPlaygroundTheme(pickPlaygroundTheme());
     }
 
+    // On Android, a selection end in the line numbers makes CodeMirror fake a Backspace and blur and
+    // refocus, which deletes the selection and hides the keyboard (the view then jumps as the editor
+    // grows and shrinks). Move such an end to the start of its line's text before CodeMirror reads it.
+    const ContentEditableInput = CodeMirror.inputStyles?.contenteditable;
+    if (ContentEditableInput) {
+      const pollSelection = ContentEditableInput.prototype.pollSelection;
+      const outOfGutter = (node, offset) => {
+        const element = node && (node.nodeType === 1 ? node : node.parentElement);
+        const gutter = element?.closest(".CodeMirror-gutter-wrapper");
+        const line = gutter?.parentElement?.querySelector("pre.CodeMirror-line");
+        return line ? [line, 0] : [node, offset];
+      };
+      ContentEditableInput.prototype.pollSelection = function () {
+        const sel = this.getSelection();
+        if (sel.anchorNode) {
+          const anchor = outOfGutter(sel.anchorNode, sel.anchorOffset);
+          const focus = outOfGutter(sel.focusNode, sel.focusOffset);
+          if (anchor[0] !== sel.anchorNode || focus[0] !== sel.focusNode) sel.setBaseAndExtent(...anchor, ...focus);
+        }
+        return pollSelection.call(this);
+      };
+    }
+
     const editorOptions = {
       mode: "luau",
       theme: "studio",
@@ -2417,11 +2440,14 @@ declare myGlobal: MyClass'></textarea>
 
     // On phones CodeMirror reads the browser's selection on a 100ms poll, which it skips while the
     // keyboard holds a finished word, so a key can act on an old cursor. Read it first.
+    let syncingSelection = false;
     function syncSelectionFromDom() {
       const input = editor.display.input;
-      if (!input.pollSelection || !editor.hasFocus()) return; // desktop's textarea input keeps its own
+      if (!input.pollSelection || !editor.hasFocus() || syncingSelection) return; // desktop's textarea input keeps its own
       if (input.composing?.done) input.composing = null;
-      input.pollSelection();
+      // pollSelection can fire a keydown, which calls this again.
+      syncingSelection = true;
+      try { input.pollSelection(); } finally { syncingSelection = false; }
     }
     onEditors("keydown", syncSelectionFromDom);
     // A phone keyboard's backspace can arrive only as an input event, which the browser applies to
@@ -2508,13 +2534,23 @@ declare myGlobal: MyClass'></textarea>
       // CodeMirror's touch handler is below the wrapper, so stopping here leaves the default.
       if (second) event.stopPropagation();
     }, true);
+    function sameSelection(doc, ranges) {
+      const now = doc.listSelections();
+      return now.length === ranges.length && now.every((range, i) =>
+        CodeMirror.cmpPos(range.anchor, ranges[i].anchor) === 0 && CodeMirror.cmpPos(range.head, ranges[i].head) === 0);
+    }
     async function copySelection(cm) {
       const text = cm.getSelection();
-      if (!text) return false;
+      if (!text) {
+        showActionNotice("Nothing selected");
+        return false;
+      }
       try {
         await navigator.clipboard.writeText(text);
         return true;
       } catch {
+        // CodeMirror's own copy handler puts its selection on the clipboard.
+        if (document.execCommand("copy")) return true;
         showActionNotice("Could not copy");
         return false;
       }
@@ -2532,20 +2568,30 @@ declare myGlobal: MyClass'></textarea>
         cm.setSelection(CodeMirror.Pos(start, 0), end < cm.lastLine() ? CodeMirror.Pos(end + 1, 0) : CodeMirror.Pos(end));
       },
       delete: cm => cm.somethingSelected() ? deleteSelection(cm) : cm.execCommand("delCharBefore"),
-      undo: cm => cm.undo(),
-      redo: cm => cm.redo(),
+      // Commands, not cm.undo(), so undo can also bring back a workspace a shared link replaced.
+      undo: cm => cm.execCommand("undo"),
+      redo: cm => cm.execCommand("redo"),
       copy: async cm => {
         if (!await copySelection(cm)) return;
         setSelectMode(false);
         showActionNotice("Copied");
       },
-      cut: async cm => { if (await copySelection(cm)) cm.replaceSelection("", "start", "cut"); },
+      // The clipboard answers later, so edit only if the same file and selection are still there.
+      cut: async cm => {
+        const doc = cm.getDoc(), ranges = doc.listSelections();
+        if (!await copySelection(cm)) return;
+        if (cm.getDoc() === doc && sameSelection(doc, ranges)) doc.replaceSelection("", "start", "cut");
+      },
       paste: async cm => {
+        const doc = cm.getDoc(), ranges = doc.listSelections();
+        let text;
         try {
-          cm.replaceSelection(await navigator.clipboard.readText(), "end", "paste");
+          text = await navigator.clipboard.readText();
         } catch {
           showActionNotice("Paste blocked; long-press in the editor to paste");
+          return;
         }
+        if (cm.getDoc() === doc && sameSelection(doc, ranges)) doc.replaceSelection(text, "end", "paste");
       },
       indent: cm => cm.execCommand(cm.somethingSelected() ? "indentMore" : "insertTab"),
       outdent: cm => cm.execCommand("indentLess"),
@@ -4170,7 +4216,8 @@ declare myGlobal: MyClass'></textarea>
     onEditors("change", function (cm, change) {
       // Phone keyboards backspace through input events, which the closebrackets keymap never sees:
       // deleting the "(" of an empty "()" also deletes the ")".
-      if (change.origin === "+delete" && change.removed.length === 1 && change.text.join("") === "" &&
+      // A backspace CodeMirror reads back from the page arrives as "+input".
+      if ((change.origin === "+delete" || change.origin === "+input") && change.removed.length === 1 && change.text.join("") === "" &&
           AUTO_CLOSE_MAP[change.removed[0]] && cm.listSelections().length === 1 && coarsePointer.matches) {
         const at = change.from;
         const next = CodeMirror.Pos(at.line, at.ch + 1);
@@ -4196,7 +4243,8 @@ declare myGlobal: MyClass'></textarea>
         // and the close char isn't already there (desktop autoClose guard).
         // Quotes after a word character are apostrophes or closers, not openers.
         const isQuote = typed === '"' || typed === "'";
-        if (nextChar !== closeChar && CLOSE_BEFORE.has(nextChar) && !(isQuote && /\w/.test(prevChar))) {
+        // A bracket closes even before its own closer, so "((" gives "(())"; a quote there is the closer.
+        if ((!isQuote || nextChar !== closeChar) && CLOSE_BEFORE.has(nextChar) && !(isQuote && /\w/.test(prevChar))) {
           cm.replaceRange(closeChar, cur, cur, "+autoclosed");
           cm.setCursor(cur); // leave cursor between the pair
           cm.markText(cur, CodeMirror.Pos(cur.line, cur.ch + 1)).autoClose = true;
