@@ -121,7 +121,9 @@ html[data-playground-theme="light"] {
 .cm-s-studio span.cm-luau-self { color: var(--code-self); }
 .cm-s-studio span.cm-luau-bool { color: var(--code-bool); }
 .cm-s-studio span.cm-luau-type { color: var(--code-type); }
-.cm-s-studio span.cm-number { color: var(--code-number); }
+.cm-s-studio span.cm-number, .cm-s-studio span.cm-luau-num { color: var(--code-number); }
+/* The Lua mode reads "5%2" as one number; the operator inside keeps its own color. */
+.cm-s-studio span.cm-number.cm-luau-op { color: var(--code-operator); }
 .cm-s-studio span.cm-string { color: var(--code-string); }
 /* The { } around an interpolated string expression. */
 .cm-s-studio span.cm-luau-interp { color: var(--code-interp); }

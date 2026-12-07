@@ -1305,7 +1305,7 @@
       }
     }
   </style>
-  <link rel="stylesheet" href="playground/playground.css?v=20261204a">
+  <link rel="stylesheet" href="playground/playground.css?v=20261206a">
 </head>
 
 <body>
@@ -2116,6 +2116,8 @@ declare myGlobal: MyClass'></textarea>
           }
           // Braces stay single tokens, so interpToken counts each one; ":" is left to the check above,
           // so "...: T" and "): T" still start a type.
+          // The Lua mode reads "x-1" as one name, so numbers after an operator get their color here.
+          if (stream.match(/^(?:0[xX][\da-fA-F_]+|0[bB][01_]+|(?:\d[\d_]*(?:\.(?!\.)[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d+)?)/)) return "luau-num";
           if (stream.match(/^(?:[{}]|[+\-*\/%^#=<>~.,;()[\]|&?]+)/)) return "luau-op";
           stream.next();
           while (!stream.eol() && !/[A-Za-z_+\-*\/%^#=<>~.,;:()[\]{}|&?]/.test(stream.peek())) stream.next();
