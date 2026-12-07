@@ -319,6 +319,27 @@
       outline-offset: -2px;
     }
 
+    .settings-number {
+      justify-content: space-between;
+      cursor: default;
+    }
+
+    .settings-hint {
+      display: block;
+      color: var(--pg-muted);
+      font-size: 11px;
+    }
+
+    .settings-number input {
+      width: 64px;
+      padding: 2px 6px;
+      font: inherit;
+      color: var(--pg-fg);
+      background: var(--pg-surface);
+      border: 1px solid var(--pg-surface-2);
+      border-radius: 4px;
+    }
+
     #smLabel {
       font-size: 13px;
       color: var(--pg-fg);
@@ -1567,6 +1588,10 @@
       <label class="lint-toggle settings-row" title="Show the time each line was printed (sets TIMESTAMP)">
         <input type="checkbox" id="timestampCheck" />
         <span>Timestamp</span>
+      </label>
+      <label class="settings-row settings-number" title="How many lines the console shows for server runs. A negative number shows all of them.">
+        <span>Output lines<span class="settings-hint">-1 for no limit</span></span>
+        <input type="number" id="outputLinesInput" step="1" value="100" />
       </label>
       <label class="lint-toggle settings-row" title="Run in your browser instead of on a Roblox server. Plain Luau only, without Roblox APIs.">
         <input type="checkbox" id="localRunCheck" />
@@ -5732,6 +5757,62 @@ declare myGlobal: MyClass'></textarea>
       keepOutputPinned(() => { outputEl.innerHTML = outputToHtml(text); });
     }
 
+    // Server runs stream their output as patches to a list of entries, one per print.
+    let runEntries = null;
+    // The bot stopped sending new output: the run passed its size limit.
+    let runOutputLimited = false;
+    // Raw text behind the console, so a new line cap can redraw it.
+    let shownOutputText = null;
+    let outputRenderTimer = null;
+    let outputRenderCost = 0;
+    const OUTPUT_LINES_KEY = "luau_output_lines";
+    const DEFAULT_OUTPUT_LINES = 100;
+    const outputLinesInput = document.getElementById("outputLinesInput");
+    outputLinesInput.value = localStorage.getItem(OUTPUT_LINES_KEY) ?? String(DEFAULT_OUTPUT_LINES);
+    function outputLineCap() {
+      const n = Number.parseInt(outputLinesInput.value, 10);
+      return Number.isFinite(n) ? n : DEFAULT_OUTPUT_LINES;
+    }
+    outputLinesInput.addEventListener("input", () => {
+      localStorage.setItem(OUTPUT_LINES_KEY, outputLinesInput.value);
+      if (shownOutputText != null) showOutputText(shownOutputText);
+    });
+    function lastLines(text, count) {
+      let at = text.endsWith("\n") ? text.length - 1 : text.length;
+      for (let seen = 0; seen < count; seen++) {
+        if (at <= 0) return text;
+        at = text.lastIndexOf("\n", at - 1);
+        if (at < 0) return text;
+      }
+      return text.slice(at + 1);
+    }
+    function showOutputText(text) {
+      shownOutputText = text;
+      const cap = outputLineCap();
+      setOutput(cap < 0 ? text : lastLines(text, cap));
+    }
+    function renderRunOutput() {
+      clearTimeout(outputRenderTimer);
+      outputRenderTimer = null;
+      if (!runEntries) return;
+      const started = performance.now();
+      const notice = runOutputLimited ? "\x1b[0;33m[Output past 16 MB was not sent]\x1b[0m\n" : "";
+      showOutputText(runEntries.join("") + notice);
+      outputRenderCost = performance.now() - started;
+    }
+    // Big outputs take longer to draw, so they redraw less often.
+    function queueRunOutput() {
+      if (outputRenderTimer) return;
+      outputRenderTimer = setTimeout(() => requestAnimationFrame(renderRunOutput), Math.min(1000, outputRenderCost * 4));
+    }
+    function applyRunPatch({ len, at, text, limited }) {
+      if (!runEntries) return;
+      runOutputLimited = limited === true;
+      runEntries.length = len;
+      for (let k = 0; k < at.length; k++) runEntries[at[k]] = text[k];
+      queueRunOutput();
+    }
+
     // Printed tables arrive as indented "{ ... }" blocks (the bot's tableToString). Like Roblox's
     // output, any table of a few lines can be folded, and big ones start folded so a long dump
     // doesn't bury the rest of the output.
@@ -6499,6 +6580,8 @@ local require = imports.require;
       }
 
       if (localRunCheck.checked) {
+        runEntries = null;
+        shownOutputText = null;
         outputEl.innerHTML = "";
         filesEl.innerHTML = "";
         _pendingFiles = [];
@@ -6530,6 +6613,9 @@ local require = imports.require;
 
       outputEl.innerHTML = "";
       outputFolds.clear();
+      runEntries = [];
+      runOutputLimited = false;
+      shownOutputText = "";
       filesEl.innerHTML = "";
       resetScreen();
       setStatus(moduleInput ? "Starting modules on server…" : "Starting…");
@@ -6591,7 +6677,7 @@ local require = imports.require;
       syncRunLocalUi();
 
       if (es) es.close();
-      es = new EventSource(`${SERVER}/stream/${token}`);
+      es = new EventSource(`${SERVER}/stream/${token}?patches=1`);
 
       let _serverNum = null;
       let _studio; // undefined until the bot says
@@ -6600,8 +6686,13 @@ local require = imports.require;
         _serverNum = serverNum;
         _studio = typeof studio === "boolean" ? studio : undefined;
         setStatus(runnerLabel(serverNum, _studio));
-        setOutput(content);
+        // Servers from before patches send the whole output each time.
+        if (typeof content === "string" && runEntries) {
+          runEntries = [content];
+          queueRunOutput();
+        }
       });
+      es.addEventListener("patch", e => applyRunPatch(JSON.parse(e.data)));
       es.addEventListener("buttons", e => {
         renderScriptButtons(JSON.parse(e.data).buttons || []);
       });
@@ -6615,6 +6706,8 @@ local require = imports.require;
       });
       es.addEventListener("done", e => {
         const { runtime } = JSON.parse(e.data);
+        if (runEntries && !runEntries.join("")) runEntries = ["No Output"];
+        renderRunOutput();
         const serverPart = _serverNum != null ? `${runnerLabel(_serverNum, _studio)} ` : "";
         setStatus(`${serverPart}Done (${(+runtime).toFixed(4)}s)`);
         setRunning(false);
@@ -6627,6 +6720,7 @@ local require = imports.require;
         _pendingFiles = [];
       });
       es.addEventListener("error", e => {
+        renderRunOutput();
         try { setStatus("Error: " + JSON.parse(e.data).message); }
         catch { setStatus("Connection lost"); }
         setRunning(false);
@@ -6831,7 +6925,12 @@ local require = imports.require;
       }
       const previous = captureWorkspaceState();
       restoreWorkspace(entry.workspace || { c: entry.code || "" });
-      outputEl.innerHTML = entry.output || "";
+      runEntries = null;
+      if (typeof entry.outputText === "string") showOutputText(entry.outputText);
+      else {
+        shownOutputText = null;
+        outputEl.innerHTML = entry.output || "";
+      }
       filesEl.innerHTML = "";
       const filesData = resolveHistoryFiles(entry);
       if (Array.isArray(filesData) && filesData.length > 0) {
@@ -6870,6 +6969,8 @@ local require = imports.require;
       // Snapshot settings, sourcemap, and custom definitions with the entry
       entry.r = document.getElementById("robloxDefsCheck")?.checked ? 1 : 0;
       entry.b = document.getElementById("botDefsCheck")?.checked ? 1 : 0;
+      // The raw output lets a later line cap redraw it; localStorage has no room for it.
+      if (historyStorageMode === "idb" && !local && shownOutputText != null) entry.outputText = shownOutputText;
       if (Array.isArray(filesData) && filesData.length > 0) {
         if (historyStorageMode === "idb") entry.filesData = filesData;
         else entry.filesRef = cacheEmbeddedText("files", JSON.stringify(filesData));
